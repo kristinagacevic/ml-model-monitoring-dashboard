@@ -1,0 +1,96 @@
+services:
+  postgres-db:
+    image: postgres:16
+    container_name: postgres-db
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    ports:
+      - '5432:5432'
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - ml-monitoring-network
+
+  ml-api:
+    build:
+      context: .
+      dockerfile: ml-api/Dockerfile
+    container_name: ml-api
+    environment:
+      DATABASE_URL: ${DATABASE_URL}
+      ACCURACY_WINDOW_SIZE: ${ACCURACY_WINDOW_SIZE}
+      MODEL_PATH: /app/model/model.joblib
+      MODEL_METADATA_PATH: /app/model/model_metadata.json
+    ports:
+      - '8000:8000'
+    depends_on:
+      postgres-db:
+        condition: service_healthy
+    networks:
+      - ml-monitoring-network
+
+  data-streamer:
+    build:
+      context: .
+      dockerfile: data-streamer/Dockerfile
+    container_name: data-streamer
+    environment:
+      DATA_PATH: /app/data/creditcard.csv
+      ML_API_URL: ${ML_API_URL}
+      STREAM_INTERVAL_SECONDS: ${STREAM_INTERVAL_SECONDS}
+      MAX_ROWS: ${MAX_ROWS}
+      SHUFFLE_DATA: ${SHUFFLE_DATA}
+      REQUEST_TIMEOUT_SECONDS: ${REQUEST_TIMEOUT_SECONDS}
+    volumes:
+      - ./data:/app/data:ro
+    depends_on:
+      - ml-api
+    networks:
+      - ml-monitoring-network
+
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+    ports:
+      - '9090:9090'
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    depends_on:
+      - ml-api
+    networks:
+      - ml-monitoring-network
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: grafana
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_USERS_ALLOW_SIGN_UP: false
+    ports:
+      - '3000:3000'
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      - prometheus
+    networks:
+      - ml-monitoring-network
+
+volumes:
+  postgres_data:
+  grafana_data:
+
+networks:
+  ml-monitoring-network:
+    driver: bridge
